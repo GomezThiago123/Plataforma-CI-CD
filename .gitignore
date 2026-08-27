@@ -1,0 +1,14 @@
+node_modules/
+npm-debug.log*
+coverage/
+.env
+.env.*
+!*.env.example
+logs/
+*.log
+.vagrant/
+*.box
+*.qcow2
+.DS_Store
+/dist/
+/build/
