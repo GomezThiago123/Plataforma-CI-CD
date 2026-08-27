@@ -1,0 +1,8 @@
+apiVersion: v2
+name: ejemplo-servicio
+description: >
+  Chart de referencia para desplegar ejemplo-servicio en Kubernetes, como ruta de
+  evolución natural desde Docker Compose (ver docs/arquitectura.md, sección 7).
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

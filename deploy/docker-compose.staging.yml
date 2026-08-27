@@ -1,0 +1,43 @@
+# docker-compose.staging.yml — desplegado por scripts/deploy/deploy-container.sh
+#
+# Requiere la red externa compartida con el stack de monitoreo:
+#   docker network create platform-net   (una sola vez, ver README.md)
+#
+# Variables esperadas (exportadas por deploy-container.sh):
+#   IMAGE_TAG    → imagen a desplegar, ej: registry.local/ejemplo-servicio:abc1234
+#   SERVICE_NAME → nombre lógico del servicio, default ejemplo-servicio
+
+services:
+  ejemplo-servicio:
+    image: ${IMAGE_TAG}
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - SERVICE_NAME=${SERVICE_NAME:-ejemplo-servicio}-staging
+    networks: [platform-net]
+    depends_on:
+      redis:
+        condition: service_started
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks: [platform-net]
+    volumes:
+      - redis-staging-data:/data
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+    ports:
+      - "9101:9100"
+    networks: [platform-net]
+
+networks:
+  platform-net:
+    external: true
+
+volumes:
+  redis-staging-data:

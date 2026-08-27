@@ -1,0 +1,26 @@
+replicaCount: 2
+
+image:
+  repository: registry.local/ejemplo-servicio
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 3000
+
+env:
+  REDIS_URL: redis://redis:6379
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+# Estrategia de rollback: Helm mantiene historial de releases.
+# `helm rollback ejemplo-servicio <REVISION>` vuelve a un release anterior en segundos,
+# equivalente en espíritu a scripts/rollback/rollback-container.sh pero nativo de Kubernetes.
+revisionHistoryLimit: 5
