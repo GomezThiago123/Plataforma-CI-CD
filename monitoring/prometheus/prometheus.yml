@@ -1,0 +1,44 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/alert.rules.yml
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: "ejemplo-servicio-staging"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ejemplo-servicio-staging-ejemplo-servicio-1:3000"]
+        labels: { environment: staging, service: ejemplo-servicio }
+
+  - job_name: "ejemplo-servicio-production"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ejemplo-servicio-production-ejemplo-servicio-1:3000"]
+        labels: { environment: production, service: ejemplo-servicio }
+
+  - job_name: "node-exporter-containers"
+    static_configs:
+      - targets:
+          - "ejemplo-servicio-staging-node-exporter-1:9100"
+        labels: { environment: staging, target: host-metrics }
+      - targets:
+          - "ejemplo-servicio-production-node-exporter-1:9100"
+        labels: { environment: production, target: host-metrics }
+
+  # VM aprovisionada con Vagrant/cloud-init (ver vm/). Ajustar host:puerto si se corre
+  # sobre KVM/Proxmox real en vez del forwarded_port de Vagrant.
+  - job_name: "node-exporter-vm"
+    static_configs:
+      - targets: ["host.docker.internal:9100"]
+        labels: { environment: vm, target: host-metrics }

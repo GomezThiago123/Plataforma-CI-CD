@@ -1,0 +1,38 @@
+groups:
+  - name: ejemplo-servicio.rules
+    rules:
+      - alert: ServicioCaido
+        expr: up{job=~"ejemplo-servicio-.*"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} no responde"
+          description: "El target {{ $labels.instance }} ({{ $labels.environment }}) lleva más de 1 minuto sin responder al scrape de Prometheus."
+
+      - alert: TasaErroresAltaBroker
+        expr: rate(broker_errors_total[5m]) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Errores de broker elevados en {{ $labels.environment }}"
+          description: "ejemplo-servicio está reportando más de 0.1 errores/seg contra Redis en los últimos 5 minutos."
+
+      - alert: UsoCPUAlto
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU alta en {{ $labels.instance }}"
+          description: "Uso de CPU por encima del 85% durante más de 5 minutos."
+
+      - alert: PocoDiscoDisponible
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}) * 100 < 15
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Poco espacio en disco en {{ $labels.instance }}"
+          description: "Menos del 15% de espacio libre en {{ $labels.mountpoint }}."
