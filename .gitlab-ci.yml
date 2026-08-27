@@ -1,0 +1,196 @@
+# Pipeline CI/CD on-premise — GitLab CE + Runners
+#
+# Requiere runners on-premise con:
+#   - runner "docker"  (tag: docker-runner): Docker-in-Docker habilitado, para build/scan/deploy de contenedores.
+#   - runner "vm"      (tag: vm-runner):     acceso a VirtualBox/KVM + Vagrant, para el camino DEPLOY_TARGET=vm.
+#
+# Variables de proyecto a configurar en GitLab (Settings > CI/CD > Variables, marcadas Protected/Masked):
+#   REGISTRY_URL, REGISTRY_USER, REGISTRY_PASSWORD  → Harbor / Docker Registry privado
+#   NOTIFY_WEBHOOK_URL                              → webhook interno (Slack/Mattermost) para notificaciones
+#   SSH_PUBLIC_KEY                                  → solo si DEPLOY_TARGET=vm con provider kvm
+#
+# DEPLOY_TARGET (variable de pipeline, default "container"): "container" o "vm".
+
+stages:
+  - validate
+  - build
+  - security
+  - deploy-staging
+  - verify-staging
+  - deploy-production
+  - rollback
+  - notify
+
+variables:
+  IMAGE_NAME: ejemplo-servicio
+  APP_PATH: apps/ejemplo-servicio
+  DEPLOY_TARGET: "container"
+  STAGING_HEALTH_URL: "http://staging.internal:3000/health"
+  PRODUCTION_HEALTH_URL: "http://prod.internal:3001/health"
+
+# ---------- Validación ----------
+
+lint:
+  stage: validate
+  image: node:20-alpine
+  script:
+    - cd $APP_PATH && npm install && npm run lint
+
+test:
+  stage: validate
+  image: node:20-alpine
+  services:
+    - alias: redis
+      name: redis:7-alpine
+  variables:
+    REDIS_URL: "redis://redis:6379"
+  script:
+    - cd $APP_PATH && npm install && npm test
+
+# ---------- Build / Aprovisionamiento ----------
+
+build_image:
+  stage: build
+  image: docker:26
+  services: [docker:26-dind]
+  tags: [docker-runner]
+  rules:
+    - if: '$DEPLOY_TARGET == "container"'
+  variables:
+    REGISTRY_URL: $REGISTRY_URL
+    REGISTRY_USER: $REGISTRY_USER
+    REGISTRY_PASSWORD: $REGISTRY_PASSWORD
+  script:
+    - ./scripts/build/build-image.sh "$APP_PATH" "$IMAGE_NAME" "$CI_COMMIT_SHORT_SHA" --push
+  artifacts:
+    paths: [logs/]
+    when: always
+
+provision_vm:
+  stage: build
+  tags: [vm-runner]
+  rules:
+    - if: '$DEPLOY_TARGET == "vm"'
+  script:
+    - ./scripts/deploy/provision-vm.sh "$REGISTRY_URL/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA" vagrant
+  artifacts:
+    paths: [logs/, state/]
+    when: always
+
+# ---------- Seguridad ----------
+
+trivy_scan:
+  stage: security
+  image: aquasec/trivy:0.55.2
+  tags: [docker-runner]
+  rules:
+    - if: '$DEPLOY_TARGET == "container"'
+  script:
+    - trivy image --exit-code 1 --severity CRITICAL --no-progress "$REGISTRY_URL/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
+
+# ---------- Staging ----------
+
+deploy_staging:
+  stage: deploy-staging
+  tags: [docker-runner]
+  rules:
+    - if: '$DEPLOY_TARGET == "container"'
+  environment:
+    name: staging
+    url: $STAGING_HEALTH_URL
+  script:
+    - ./scripts/backup/backup-restore.sh backup staging || true
+    - ./scripts/deploy/deploy-container.sh staging "$REGISTRY_URL/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA" "$IMAGE_NAME" "$STAGING_HEALTH_URL"
+  artifacts:
+    paths: [logs/, state/]
+    when: always
+
+verify_staging:
+  stage: verify-staging
+  image: curlimages/curl:8.9.1
+  tags: [docker-runner]
+  rules:
+    - if: '$DEPLOY_TARGET == "container"'
+  script:
+    - curl -fsS "$STAGING_HEALTH_URL"
+    - curl -fsS "${STAGING_HEALTH_URL%/health}/ready"
+
+# Paso opcional de "creatividad": tráfico sintético + umbral de error antes de promover.
+smoke_test_staging:
+  stage: verify-staging
+  image: alpine:3.20
+  tags: [docker-runner]
+  rules:
+    - if: '$DEPLOY_TARGET == "container"'
+  before_script:
+    - apk add --no-cache bash curl
+  script:
+    - ./scripts/creativity/smoke-load-test.sh "${STAGING_HEALTH_URL%/health}" 100 2
+
+# ---------- Producción (gate manual) ----------
+
+deploy_production:
+  stage: deploy-production
+  tags: [docker-runner]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && $DEPLOY_TARGET == "container"'
+      when: manual
+  environment:
+    name: production
+    url: $PRODUCTION_HEALTH_URL
+  script:
+    - ./scripts/backup/backup-restore.sh backup production
+    - ./scripts/deploy/deploy-container.sh production "$REGISTRY_URL/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA" "$IMAGE_NAME" "$PRODUCTION_HEALTH_URL"
+  artifacts:
+    paths: [logs/, state/]
+    when: always
+
+# ---------- Rollback automático ----------
+
+rollback_staging:
+  stage: rollback
+  tags: [docker-runner]
+  needs: ["deploy_staging", "verify_staging", "smoke_test_staging"]
+  rules:
+    - if: '$DEPLOY_TARGET == "container"'
+      when: on_failure
+  script:
+    - ./scripts/rollback/rollback-container.sh staging "$IMAGE_NAME" "$STAGING_HEALTH_URL"
+
+rollback_production:
+  stage: rollback
+  tags: [docker-runner]
+  needs: ["deploy_production"]
+  rules:
+    - if: '$DEPLOY_TARGET == "container"'
+      when: on_failure
+  script:
+    - ./scripts/rollback/rollback-container.sh production "$IMAGE_NAME" "$PRODUCTION_HEALTH_URL"
+
+rollback_vm:
+  stage: rollback
+  tags: [vm-runner]
+  needs: ["provision_vm"]
+  rules:
+    - if: '$DEPLOY_TARGET == "vm"'
+      when: on_failure
+  script:
+    - ./scripts/rollback/rollback-vm.sh vagrant
+
+# ---------- Notificaciones (siempre corre, éxito o falla) ----------
+
+notify_success:
+  stage: notify
+  tags: [docker-runner]
+  rules:
+    - when: on_success
+  script:
+    - ./scripts/notify/send-notification.sh success "Pipeline OK para $CI_COMMIT_REF_NAME ($CI_COMMIT_SHORT_SHA)"
+
+notify_failure:
+  stage: notify
+  tags: [docker-runner]
+  rules:
+    - when: on_failure
+  script:
+    - ./scripts/notify/send-notification.sh failure "Pipeline FALLÓ para $CI_COMMIT_REF_NAME ($CI_COMMIT_SHORT_SHA)"
