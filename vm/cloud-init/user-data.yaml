@@ -1,0 +1,58 @@
+#cloud-config
+# user-data.yaml — aprovisionamiento declarativo para desplegar el servicio de ejemplo
+# dentro de una VM aislada (uso con KVM/Proxmox vía datasource NoCloud, o libvirt).
+#
+# Generación de la seed ISO para KVM/libvirt (ver scripts/deploy/provision-vm.sh):
+#   cloud-localds seed.iso vm/cloud-init/user-data.yaml vm/cloud-init/meta-data.yaml
+
+hostname: ejemplo-servicio-vm
+package_update: true
+package_upgrade: false
+
+packages:
+  - docker.io
+  - docker-compose-plugin
+  - curl
+  - clamav
+  - clamav-daemon
+  - prometheus-node-exporter
+
+users:
+  - name: deploy
+    groups: [docker, sudo]
+    shell: /bin/bash
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+    ssh_authorized_keys:
+      - ${SSH_PUBLIC_KEY}
+
+write_files:
+  - path: /opt/ejemplo-servicio/docker-compose.yml
+    permissions: '0644'
+    content: |
+      services:
+        ejemplo-servicio:
+          image: ${IMAGE_TAG}
+          restart: unless-stopped
+          ports:
+            - "3000:3000"
+          environment:
+            - REDIS_URL=redis://redis:6379
+          depends_on: [redis]
+        redis:
+          image: redis:7-alpine
+          restart: unless-stopped
+          volumes:
+            - redis-data:/data
+      volumes:
+        redis-data:
+
+runcmd:
+  - systemctl enable --now docker
+  - systemctl enable --now prometheus-node-exporter || true
+  - freshclam || true
+  - systemctl enable --now clamav-daemon || true
+  - clamscan -r /opt/ejemplo-servicio --infected --remove || true
+  - cd /opt/ejemplo-servicio && docker compose up -d
+  - curl -fsS --retry 10 --retry-delay 3 http://localhost:3000/health || (echo "health check falló tras aprovisionar la VM" >&2; exit 1)
+
+final_message: "VM de ejemplo-servicio aprovisionada en $UPTIME segundos"
